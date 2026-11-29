@@ -299,6 +299,7 @@ function doPost(e) {
     if (q.op === 'sessions') return sessions_(m[th]);
     if (q.op === 'fav') return json_({ ok: true, fav: JSON.parse(P.getProperty('FAV') || '[]') });
     if (role !== 'admin') return json_({ ok: false, error: 'role' });   // 아래는 쓰기: 관리자만
+    if (q.op === 'trpg_key') return json_({ ok: true, key: P.getProperty('TRPG_KEY') || '' });   // 지금 쓰는 연결 열쇠 보기 (관리자만, 새로 만들지 않음)
     if (q.op === 'trpg_link') {   // TRPG 아카이브 연결 코드의 열쇠를 새로 만든다 (예전 열쇠는 못 씀)
       const key = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
       P.setProperty('TRPG_KEY', key); return json_({ ok: true, key: key });
