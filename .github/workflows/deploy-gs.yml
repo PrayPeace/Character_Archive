@@ -1,9 +1,9 @@
-# 서고_자동반영.gs 자동 배포
-#  main의 apps-script/서고_자동반영.gs 가 바뀌면(또는 손으로 실행하면):
-#   1) 모음집 시트의 Apps Script 프로젝트를 내려받아, 이 코드가 들어 있는 파일만 저장소 판으로 바꿔 올림
+# 서고 서버 자동 배포 (12-02부터 코드는 PrayPeace/PrayPeace.github.io 의 server/서고_자동반영.gs 에 있음)
+#  이 저장소에는 배포에 필요한 비밀값만 있어서, 배포 실행은 여기서 한다:
+#   1) 30분마다(또는 손으로 실행하면) 서고 저장소의 server/서고_자동반영.gs 를 가져와 서버 시험을 돌린다
+#   2) 앱 스크립트에 올라가 있는 것과 같으면 아무것도 하지 않는다 (웹 앱 버전을 쓸데없이 늘리지 않음)
+#   3) 다르면: 모음집 시트의 Apps Script 프로젝트에서 이 코드가 든 파일만 바꿔 올림 → 웹 앱 새 버전 → 대답 확인
 #      (다른 파일, 스크립트 속성의 비밀값은 건드리지 않음)
-#   2) 웹 앱 배포(세션 로그·즐겨찾기·대표 이미지)를 새 버전으로 바꿈
-#   3) 웹 앱 주소(?op=covers)가 대답하는지 확인
 #
 # 저장소 비밀값 (Settings → Secrets and variables → Actions)
 #   CLASPRC_JSON   필수. PC에서 clasp login 뒤 홈 폴더 .clasprc.json 내용 (TRPG_Archive에 넣은 것과 같은 값)
@@ -11,10 +11,12 @@
 #   GS_DEPLOY_ID   필수. Apps Script → 배포 → 배포 관리 → 웹 앱의 배포 ID (AKfy… 로 시작)
 name: 서고 스크립트 배포
 on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
   push:
     branches: [main]
-    paths: ['apps-script/서고_자동반영.gs']
-  workflow_dispatch:
+    paths: ['.github/workflows/deploy-gs.yml']
 permissions: { contents: read }
 concurrency: { group: gs-deploy, cancel-in-progress: false }
 jobs:
@@ -23,28 +25,39 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: PrayPeace/PrayPeace.github.io, path: site }
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
-      - name: 비밀값 확인
+      - name: 비밀값 확인 · 서버 시험 (실패하면 배포하지 않음)
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
           GS_SCRIPT_ID: ${{ secrets.GS_SCRIPT_ID }}
           GS_DEPLOY_ID: ${{ secrets.GS_DEPLOY_ID }}
         run: |
+          SRC="$GITHUB_WORKSPACE/site/server/서고_자동반영.gs"
+          test -f "$SRC" || { echo "::error::서고 저장소에 server/서고_자동반영.gs 가 없어요"; exit 1; }
+          cp "$SRC" /tmp/check.js && node --check /tmp/check.js
+          node "$GITHUB_WORKSPACE/site/server/tests/gs.test.js"
+          echo "SRC=$SRC" >> "$GITHUB_ENV"
+          echo "HASH=$(sha256sum "$SRC" | cut -c1-16)" >> "$GITHUB_ENV"
           if [ -z "$CLASPRC_JSON" ] || [ -z "$GS_SCRIPT_ID" ] || [ -z "$GS_DEPLOY_ID" ]; then
-            echo "::warning::CLASPRC_JSON, GS_SCRIPT_ID, GS_DEPLOY_ID 비밀값이 다 있어야 배포해요. 이번엔 건너뛰어요"; echo "SKIP=1" >> "$GITHUB_ENV"; exit 0; fi
-          cp apps-script/서고_자동반영.gs /tmp/check.js && node --check /tmp/check.js
-      - name: 서버 시험 (실패하면 배포하지 않음)
-        run: node tests/gs.test.js
+            echo "::warning::CLASPRC_JSON, GS_SCRIPT_ID, GS_DEPLOY_ID 비밀값이 다 있어야 배포해요. 이번엔 건너뛰어요"; echo "SKIP=1" >> "$GITHUB_ENV"; fi
+      - name: 이미 올린 판인지 (빠른 확인)
+        id: seen
+        if: env.SKIP != '1' && github.event_name == 'schedule'
+        uses: actions/cache/restore@v4
+        with: { path: /tmp/gs-deployed, key: 'gs-deployed-${{ env.HASH }}', lookup-only: true }
       - name: clasp 준비
-        if: env.SKIP != '1'
+        if: env.SKIP != '1' && steps.seen.outputs.cache-hit != 'true'
         env:
           CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
         run: |
           npm i -g @google/clasp@2.4.2
           printf '%s' "$CLASPRC_JSON" > ~/.clasprc.json
       - name: 코드 바꿔 올리기
-        if: env.SKIP != '1'
+        id: push
+        if: env.SKIP != '1' && steps.seen.outputs.cache-hit != 'true'
         env:
           GS_SCRIPT_ID: ${{ secrets.GS_SCRIPT_ID }}
         run: |
@@ -58,18 +71,19 @@ jobs:
           N=$(grep -l "const REPO = 'PrayPeace/Character_Archive'" ./*.js ./*.gs 2>/dev/null | wc -l)
           if [ "$N" -gt 1 ]; then echo "::error::서고 코드가 든 파일이 $N개예요. 하나만 남겨 주세요(같은 함수가 겹치면 스크립트가 고장 나요)"; exit 1; fi
           echo "바꿀 파일: $T"
-          cp "$GITHUB_WORKSPACE/apps-script/서고_자동반영.gs" "$T"
+          if [ -f "$T" ] && cmp -s "$SRC" "$T"; then echo "앱 스크립트에 이미 같은 코드가 올라가 있어요. 배포하지 않아요"; echo "same=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          cp "$SRC" "$T"
           clasp push --force
       - name: 웹 앱 새 버전으로 배포
-        if: env.SKIP != '1'
+        if: env.SKIP != '1' && steps.seen.outputs.cache-hit != 'true' && steps.push.outputs.same != '1'
         env:
           GS_SCRIPT_ID: ${{ secrets.GS_SCRIPT_ID }}
           GS_DEPLOY_ID: ${{ secrets.GS_DEPLOY_ID }}
         run: |
           cd "$RUNNER_TEMP/gs"
-          clasp deploy --deploymentId "$GS_DEPLOY_ID" --description "자동 배포 ${GITHUB_SHA::7}"
+          clasp deploy --deploymentId "$GS_DEPLOY_ID" --description "자동 배포 서고 ${HASH}"
       - name: 웹 앱 대답 확인
-        if: env.SKIP != '1'
+        if: env.SKIP != '1' && steps.seen.outputs.cache-hit != 'true' && steps.push.outputs.same != '1'
         run: |
           URL=$(grep -oE "const LOG_URL='[^']+'" index.html | cut -d"'" -f2)
           for i in 1 2 3 4 5 6; do
@@ -81,6 +95,13 @@ jobs:
             sleep 10
           done
           echo "::error::웹 앱이 ?op=covers 에 ok로 대답하지 않아요: $(echo "$R" | cut -c1-300)"; exit 1
+      - name: 올린 판 기억 (다음 30분 확인을 빠르게)
+        if: env.SKIP != '1' && steps.seen.outputs.cache-hit != 'true'
+        run: mkdir -p /tmp/gs-deployed && echo "$HASH" > /tmp/gs-deployed/hash
+      - uses: actions/cache/save@v4
+        if: env.SKIP != '1' && steps.seen.outputs.cache-hit != 'true'
+        with: { path: /tmp/gs-deployed, key: 'gs-deployed-${{ env.HASH }}' }
+        continue-on-error: true
       - name: 정리
         if: always()
         run: rm -f ~/.clasprc.json; rm -rf "$RUNNER_TEMP/gs"
