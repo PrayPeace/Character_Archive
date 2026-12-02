@@ -9,6 +9,7 @@ const SRC = fs.readFileSync(path.join(__dirname, '..', 'apps-script', '서고_�
 function makeEnv(opts = {}) {
   const props = Object.assign({}, opts.props || {}), cache = {}, books = {};
   let now = opts.now || Date.parse('2026-12-02T04:00:00Z'), uuid = 0;
+  const nowRef = () => now;
   const DAY = 864e5;
   function sheetObj(name, rows) {
     const sh = {
@@ -55,10 +56,16 @@ function makeEnv(opts = {}) {
       formatDate: d => new Date(d).toISOString().slice(0, 16).replace('T', ' ')
     },
     SpreadsheetApp: { openById: id => book(id) },
-    DriveApp: { getFilesByName: () => {
-      const list = opts.privFile ? [{ getLastUpdated: () => new Date(0), getBlob: () => ({ getDataAsString: () => JSON.stringify(opts.privFile) }) }] : [];
-      let i = 0; return { hasNext: () => i < list.length, next: () => list[i++] };
-    } },
+    DriveApp: (() => {
+      const iter = list => { let i = 0; return { hasNext: () => i < list.length, next: () => list[i++] }; };
+      const drive = { folders: [], trashed: [] };
+      const fileObj = (name, created) => ({ name, created: created || now, getName() { return this.name; }, getDateCreated() { return new Date(this.created); }, getLastUpdated: () => new Date(0),
+        getBlob: () => ({ getDataAsString: () => JSON.stringify(opts.privFile) }), setTrashed(v) { if (v) drive.trashed.push(this.name); this.trashed = v; },
+        makeCopy(n, folder) { const f = fileObj(n, now); folder.files.push(f); return f; } });
+      const folderObj = name => { const fo = { name, files: [], getFiles: () => iter(fo.files.filter(f => !f.trashed)), createFile: (n, body) => { const f = fileObj(n, now); f.body = body; fo.files.push(f); return f; } }; drive.folders.push(fo); return fo; };
+      return { drive, getFilesByName: () => iter(opts.privFile ? [fileObj('praypeace-archives-private.json', 0)] : []),
+        getFoldersByName: n => iter(drive.folders.filter(f => f.name === n)), createFolder: n => folderObj(n), getFileById: id => fileObj('file:' + id, 0) };
+    })(),
     Logger: { log: () => {} },
     Date: class extends Date { constructor(...a) { if (a.length) super(...a); else super(now); } static now() { return now; } },
     console
@@ -99,9 +106,12 @@ const ADMIN = 'admin-pass-123', FRIEND = 'friend-pass-456', KEY = 'k'.repeat(64)
   ok('whoami: 역할을 그대로 돌려줌', post(env, { op: 'whoami', token: a.token }).role === 'admin' && post(env, { op: 'whoami', token: f.token }).role === 'friend');
   ok('친구는 쓰기 요청 거절 (pa_set·trpg_key·pickset)', ['pa_set', 'trpg_key', 'pickset', 'coverset', 'favset'].every(op => post(env, { op, token: f.token, rv: {}, ids: [] }).error === 'role'));
   ok('토큰 없이는 auth 오류', post(env, { op: 'pa_view' }).error === 'auth' && post(env, { op: 'pa_view', token: 'x'.repeat(40) }).error === 'auth');
+  const f2 = login(env, FRIEND).token;
   ok('로그아웃하면 그 토큰은 못 씀', post(env, { op: 'logout', token: f.token }).ok && post(env, { op: 'whoami', token: f.token }).error === 'auth');
+  env.tick(13 * 36e5);
+  ok('관리자 표는 12시간이면 끝남, 친구 표는 그대로', post(env, { op: 'whoami', token: a.token }).error === 'auth' && post(env, { op: 'whoami', token: f2 }).role === 'friend');
   env.tick(15 * env.DAY);
-  ok('14일 지나면 토큰 만료', post(env, { op: 'whoami', token: a.token }).error === 'auth');
+  ok('14일 지나면 친구 토큰도 만료', post(env, { op: 'whoami', token: f2 }).error === 'auth');
 }
 {
   const env = makeEnv({ props: { LOG_PASSWORD: FRIEND } });
@@ -131,9 +141,17 @@ const ADMIN = 'admin-pass-123', FRIEND = 'friend-pass-456', KEY = 'k'.repeat(64)
   const small = { 'sum:s-1': { pub: '짧음' } };
   post(env, { op: 'pa_set', token: a, rv: small });
   ok('작업함이 줄면 남는 조각을 지움', +env.props.PA_RV_N === 1 && !('PA_RV_1' in env.props));
+  const g0 = post(env, { op: 'pa_get', token: a });
+  const s1 = post(env, { op: 'pa_set', token: a, rv: { 'sum:s-1': { pub: '탭 A' } }, base: g0.v });
+  const s2 = post(env, { op: 'pa_set', token: a, rv: { 'sum:s-2': { pub: '탭 B' } }, base: g0.v });
+  ok('작업함 판 번호: 받아 간 판이 지금 판이면 저장하고 번호를 올림', s1.ok && s1.v === g0.v + 1, s1);
+  ok('다른 탭이 먼저 저장했으면(옛 판 번호) 덮지 않고 지금 것을 돌려줌', !s2.ok && s2.error === 'stale' && s2.v === s1.v && s2.rv['sum:s-1'].pub === '탭 A' && !s2.rv['sum:s-2']);
+  const s3 = post(env, { op: 'pa_set', token: a, rv: Object.assign({}, s2.rv, { 'sum:s-2': { pub: '탭 B' } }), base: s2.v });
+  ok('합쳐서 다시 보내면 두 탭의 변경이 모두 남음', s3.ok && post(env, { op: 'pa_get', token: a }).rv['sum:s-1'].pub === '탭 A' && post(env, { op: 'pa_get', token: a }).rv['sum:s-2'].pub === '탭 B');
+  const before = JSON.stringify(post(env, { op: 'pa_get', token: a }).rv);
   const huge = {}; for (let i = 0; i < 2000; i++) huge['sum:s-' + i] = { pub: '가'.repeat(100) };
   const h = post(env, { op: 'pa_set', token: a, rv: huge });
-  ok('400KB(바이트)를 넘는 작업함은 거절하고 예전 것을 지킴', !h.ok && h.error === 'big' && JSON.stringify(post(env, { op: 'pa_get', token: a }).rv) === JSON.stringify(small));
+  ok('400KB(바이트)를 넘는 작업함은 거절하고 예전 것을 지킴', !h.ok && h.error === 'big' && JSON.stringify(post(env, { op: 'pa_get', token: a }).rv) === before);
 }
 
 // ── 3. 공개 범위 ──
@@ -158,6 +176,9 @@ const ADMIN = 'admin-pass-123', FRIEND = 'friend-pass-456', KEY = 'k'.repeat(64)
   ok('친구: 친구 결말까지, 비공개 결말은 안 보임', fr.end['s-1'] && fr.end['s-2'] === '친구 결말' && !fr.end['s-3']);
   ok('방문객: 친구가 나오는 추억은 안 보임', pub.mem['m-1'] && !pub.mem['m-2']);
   ok('친구: 친구가 나오는 추억도 보임', fr.mem['m-1'] && fr.mem['m-2']);
+  post(env, { op: 'pa_set', token: a, rv: { 'trpgsc:rabcdefgh': { st: 'ok', sc: 'sc-12' }, 'trpgsc:rzzzzzzzz': { st: 'draft', sc: 'sc-9' } } });
+  const pub2 = get(env, 'pa_pub');
+  ok('방 ↔ 시나리오 연결: 확인한 것만 방문객에게 나감', pub2.trpgsc && pub2.trpgsc.rabcdefgh === 'sc-12' && !('rzzzzzzzz' in pub2.trpgsc), pub2.trpgsc);
   ok('시나리오 개변 메모는 누구에게도 안 나감', !JSON.stringify(pub).includes('개변 메모') && !JSON.stringify(fr).includes('개변 메모'));
 }
 
@@ -215,6 +236,19 @@ const ADMIN = 'admin-pass-123', FRIEND = 'friend-pass-456', KEY = 'k'.repeat(64)
   const fv = post(env, { op: 'favset', token: a, ids: ['coc-001', '<script>'] });
   ok('즐겨찾기도 모양 맞는 것만', fv.ok && fv.fav.join() === 'coc-001');
   ok('비밀번호를 주소에 싣는 옛 GET은 막힘', get(env, 'log').error === 'old');
+}
+
+// ── 7. 주간 백업 ──
+{
+  const env = makeEnv({ props: { ADMIN_PASSWORD: ADMIN }, privFile: { sessions: {} } });
+  const r1 = env.weeklyBackup_(false);
+  const fo = env.DriveApp.drive.folders.find(f => f.name === '서고 백업');
+  ok('처음 돌면 백업 폴더에 세션 로그·비공개 원본·작업함 사본 셋', r1.ok && fo && fo.files.length === 3 && fo.files.some(f => /^세션 로그 백업/.test(f.name)) && fo.files.some(f => /^비공개 원본 백업/.test(f.name)) && fo.files.some(f => /^작업함 백업/.test(f.name)), r1);
+  ok('일주일 안에 다시 돌면 건너뜀', env.weeklyBackup_(false).skipped === true && fo.files.length === 3);
+  for (let i = 0; i < 9; i++) { env.tick(7 * env.DAY); env.weeklyBackup_(false); }
+  const live = fo.files.filter(f => !f.trashed);
+  ok('종류마다 최근 8개만 남기고 오래된 것은 휴지통으로', live.length === 24 && env.DriveApp.drive.trashed.length === 6, live.length + ' / 휴지통 ' + env.DriveApp.drive.trashed.length);
+  ok('지금 백업하기(메뉴)는 기다리지 않고 바로', env.weeklyBackup_(true).ok && fo.files.filter(f => !f.trashed).length === 24);
 }
 
 console.log(`\n합계: PASS ${pass} / FAIL ${fail}`);
