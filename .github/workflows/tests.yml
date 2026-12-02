@@ -1,0 +1,18 @@
+# 서고 서버 시험: 서고_자동반영.gs를 가짜 Apps Script 위에서 돌려 로그인·권한·작업함 저장·공개 범위·TRPG 세션 받기를 확인
+name: 서고 서버 시험
+on:
+  pull_request:
+    paths: ['apps-script/**', 'tests/**', '.github/workflows/tests.yml']
+  push:
+    branches: [main]
+    paths: ['apps-script/**', 'tests/**']
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: node tests/gs.test.js
