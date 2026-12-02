@@ -10,6 +10,7 @@ TRPG 캐릭터 아카이브 사이트입니다. 주소: https://praypeace.github
 - `sync/` 앱 스크립트가 보내는 자료 (모음집 글자는 가려진 `dump.bin`, 새 탭 그림 `img/`)
 - `tools/` 모음집 글자를 캐릭터 목록으로 바꾸는 파이썬 코드 (`sync.sh`)
 - `.github/workflows/sync.yml` `sync/`가 바뀌면 자동 실행해 `characters.json`·`img/`를 고침
+- `tests/gs.test.js` 서고 서버 시험 (`node tests/gs.test.js`, 설치할 것 없음). PR마다 자동으로 돌고, 실패하면 `.gs` 자동 배포를 하지 않음
 
 ## 손으로 고치기
 - `characters.json`에서 캐릭터의 `서가`·`룰`·`시스템`·`img`·`공개`는 자동 반영이 덮어쓰지 않습니다.

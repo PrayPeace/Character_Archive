@@ -34,6 +34,8 @@ jobs:
           if [ -z "$CLASPRC_JSON" ] || [ -z "$GS_SCRIPT_ID" ] || [ -z "$GS_DEPLOY_ID" ]; then
             echo "::warning::CLASPRC_JSON, GS_SCRIPT_ID, GS_DEPLOY_ID 비밀값이 다 있어야 배포해요. 이번엔 건너뛰어요"; echo "SKIP=1" >> "$GITHUB_ENV"; exit 0; fi
           cp apps-script/서고_자동반영.gs /tmp/check.js && node --check /tmp/check.js
+      - name: 서버 시험 (실패하면 배포하지 않음)
+        run: node tests/gs.test.js
       - name: clasp 준비
         if: env.SKIP != '1'
         env:
