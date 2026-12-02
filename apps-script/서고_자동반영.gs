@@ -23,6 +23,7 @@ function onOpen() {
     .addItem('요약 시트 지금 맞추기', 'updateSummarySheet')
     .addItem('세션 한글 파일 링크 채우기', 'linkSessionFiles')
     .addItem('새 회의록으로 세션 로그 쓰기', 'autoSessionLog')
+    .addItem('비공개 자료 지금 백업하기', 'backupNow')
     .addSeparator()
     .addItem('매일 자동 보내기 켜기', 'installDailyTrigger')
     .addItem('매일 자동 보내기 끄기', 'removeDailyTrigger')
@@ -43,7 +44,35 @@ function removeDailyTrigger() {
 }
 
 /* ---------- 1. 모음집 → 깃허브 ---------- */
+/* ---------- 비공개 자료 주간 백업 (12-02) ----------
+ * 매일 05시 syncToSite가 부를 때마다 확인해서, 지난 백업에서 6.5일이 지났으면 드라이브 '서고 백업' 폴더에 사본을 남긴다.
+ *  - 비공개 세션 로그 시트 사본 · 비공개 원본 묶음(praypeace-archives-private.json) 사본 · 작업함 검토 기록(PA_RV) json
+ *  - 종류마다 최근 8개만 두고 더 오래된 것은 휴지통으로 (드라이브 휴지통에서 30일 동안 되살릴 수 있음)
+ * 메뉴 '📚 서고 → 비공개 자료 지금 백업하기'로 바로 할 수도 있다. */
+const BACKUP_KEEP = 8;
+function backupNow() { const r = weeklyBackup_(true); toast_(r.ok ? '백업했어요: ' + r.made.join(', ') : '백업하지 못했어요: ' + (r.error || '')); }
+function weeklyBackup_(force) {
+  const P = PropertiesService.getScriptProperties(), last = +(P.getProperty('BACKUP_AT') || 0);
+  if (!force && Date.now() - last < 6.5 * 864e5) return { ok: true, skipped: true };
+  try {
+    const it = DriveApp.getFoldersByName('서고 백업'), folder = it.hasNext() ? it.next() : DriveApp.createFolder('서고 백업');
+    const day = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd'), made = [];
+    DriveApp.getFileById(LOG_ID).makeCopy('세션 로그 백업 ' + day, folder); made.push('세션 로그');
+    const pf = DriveApp.getFilesByName('praypeace-archives-private.json'); let best = null;
+    while (pf.hasNext()) { const f = pf.next(); if (!best || f.getLastUpdated() > best.getLastUpdated()) best = f; }
+    if (best) { best.makeCopy('비공개 원본 백업 ' + day + '.json', folder); made.push('비공개 원본'); }
+    folder.createFile('작업함 백업 ' + day + '.json', JSON.stringify({ v: +(P.getProperty('PA_RV_V') || 0), rv: getBig_(P, 'PA_RV', {}) }), 'application/json'); made.push('작업함');
+    // 종류마다 최근 BACKUP_KEEP개만
+    const kinds = {}, fi = folder.getFiles();
+    while (fi.hasNext()) { const f = fi.next(), m = /^(세션 로그 백업|비공개 원본 백업|작업함 백업) /.exec(f.getName()); if (m) (kinds[m[1]] = kinds[m[1]] || []).push(f); }
+    Object.keys(kinds).forEach(k => kinds[k].sort((a, b) => b.getDateCreated() - a.getDateCreated()).slice(BACKUP_KEEP).forEach(f => f.setTrashed(true)));
+    P.setProperty('BACKUP_AT', String(Date.now()));
+    return { ok: true, made: made };
+  } catch (e) { Logger.log('backup: ' + e); return { ok: false, error: String(e && e.message || e) }; }
+}
+
 function syncToSite() {
+  try { weeklyBackup_(false); } catch (e) { Logger.log('backup: ' + e); }
   const lock = LockService.getScriptLock(); if (!lock.tryLock(1000)) return;
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet(), sheets = ss.getSheets();
@@ -185,6 +214,7 @@ function toast_(m) { try { SpreadsheetApp.getActiveSpreadsheet().toast(m, '📚 
  * 비공개 원본은 드라이브의 'praypeace-archives-private.json' (가장 최근 것)에서 읽음. 깃허브에는 없음.
  */
 const TOKEN_DAYS = 14;
+const ADMIN_TOKEN_HOURS = 12;   // 관리자 표는 짧게 (12-02): 친구 14일, 관리자 12시간
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function doGet(e) {
   const P = PropertiesService.getScriptProperties();
@@ -232,7 +262,7 @@ function paPriv_() {
 }
 /* 방문객에게 보일 것만: 승인한 요약(pub), 승인+공개 결말, 대장이 확정한 회차 */
 function paPub_(P, role) {
-  const rv = getBig_(P, 'PA_RV', {}), pv = paPriv_(), o = { sum: {}, end: {}, pt: {}, rev: {}, sc: {}, rate: {}, mem: {} };
+  const rv = getBig_(P, 'PA_RV', {}), pv = paPriv_(), o = { sum: {}, end: {}, pt: {}, rev: {}, sc: {}, rate: {}, mem: {}, trpgsc: {} };
   Object.keys(rv).forEach(k => {
     const r = rv[k] || {}, id = k.slice(k.indexOf(':') + 1);
     if (k.indexOf('sum:') === 0 && r.pub) o.sum[id] = r.pub;
@@ -248,6 +278,7 @@ function paPub_(P, role) {
         o.mem[id] = { sessionId: m.sessionId, kind: m.kind, who: m.who || '', text: r.text || m.text, pinned: !!m.pinned, title: m.title || '' };
     }
     if (k.indexOf('pt:') === 0 && r.status) o.pt[id] = { status: r.status, endedAt: r.endedAt || null };
+    if (k.indexOf('trpgsc:') === 0 && r.st === 'ok') o.trpgsc[id] = String(r.sc || '');   // TRPG Archive 방 ↔ 시나리오 연결 (관리자가 확인한 것만)
   });
   // 원본에서 한꺼번에 승인한 것(대장이 채팅으로 승인): 작업함 기록이 없을 때만
   const see = v => v === '공개' || (role && v === '친구');
@@ -291,7 +322,7 @@ function doPost(e) {
         return json_({ ok: false });
       }
       C.remove('fails');
-      const tok = Utilities.getUuid() + Utilities.getUuid().slice(0, 8), exp = Date.now() + TOKEN_DAYS * 864e5;
+      const tok = Utilities.getUuid() + Utilities.getUuid().slice(0, 8), exp = Date.now() + (role === 'admin' ? ADMIN_TOKEN_HOURS * 36e5 : TOKEN_DAYS * 864e5);
       const m = tokens_(P); m[sha_(tok)] = { e: exp, r: role };
       const keys = Object.keys(m).sort((a, b) => texp_(m[b]) - texp_(m[a])).slice(0, 20), mm = {}; keys.forEach(k => mm[k] = m[k]);
       P.setProperty('TOKENS', JSON.stringify(mm));
@@ -311,11 +342,13 @@ function doPost(e) {
       const key = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
       P.setProperty('TRPG_KEY', key); return json_({ ok: true, key: key });
     }
-    if (q.op === 'pa_get') { let tr = []; try { tr = trpgSessions_('admin'); } catch (e) { Logger.log('trpg_ss: ' + e); } return json_({ ok: true, rv: getBig_(P, 'PA_RV', {}), priv: paPriv_(), trpg: tr }); }
-    if (q.op === 'pa_set') {
+    if (q.op === 'pa_get') { let tr = []; try { tr = trpgSessions_('admin'); } catch (e) { Logger.log('trpg_ss: ' + e); } return json_({ ok: true, rv: getBig_(P, 'PA_RV', {}), v: +(P.getProperty('PA_RV_V') || 0), priv: paPriv_(), trpg: tr }); }
+    if (q.op === 'pa_set') {   // 작업함 저장. base(받아 간 판 번호)가 지금 판과 다르면 덮지 않고 지금 것을 돌려줌 → 화면이 합쳐서 다시 보냄 (두 탭·두 기기 충돌 방지, 12-02)
       const rv = q.rv && typeof q.rv === 'object' ? q.rv : null, s = rv ? JSON.stringify(rv) : '';
       if (!rv || u8len_(s) > 400000) return json_({ ok: false, error: 'big' });   // 스크립트 속성 전체 한도(500KB) 안에서
-      putBig_(P, 'PA_RV', s); return json_({ ok: true, n: Object.keys(rv).length });
+      const cur = +(P.getProperty('PA_RV_V') || 0);
+      if (q.base != null && +q.base !== cur) return json_({ ok: false, error: 'stale', rv: getBig_(P, 'PA_RV', {}), v: cur });
+      putBig_(P, 'PA_RV', s); P.setProperty('PA_RV_V', String(cur + 1)); return json_({ ok: true, n: Object.keys(rv).length, v: cur + 1 });
     }
     if (q.op === 'fav') return json_({ ok: true, fav: JSON.parse(P.getProperty('FAV') || '[]') });
     if (q.op === 'favset') {
