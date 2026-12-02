@@ -4,7 +4,7 @@ TRPG 캐릭터 아카이브 사이트입니다. 주소: https://praypeace.github
 
 ## 구성
 - `index.html` 프레이피스 서고(https://praypeace.github.io/)로 넘겨주는 페이지 (같은 id로 이동)
-- `classic.html` 예전 캐릭터 서고 화면 (서가별 보기, 검색, 캐릭터 상세, 비밀번호로 여는 세션 로그)
+- `classic.html` 예전 화면 주소. 12-02에 정리해서 지금은 프레이피스 서고로 넘겨줌
 - `characters.json` 캐릭터 목록. `img/<id>.webp` 캐릭터 그림
 - 서고 서버(원본 시트에 붙는 앱 스크립트) 코드는 **PrayPeace/PrayPeace.github.io 의 `server/`**로 옮겼어요(12-02). 이 저장소의 `.github/workflows/deploy-gs.yml`이 30분마다 그 코드를 가져와 배포해요
 - `sync/` 앱 스크립트가 보내는 자료 (모음집 글자는 가려진 `dump.bin`, 새 탭 그림 `img/`)
