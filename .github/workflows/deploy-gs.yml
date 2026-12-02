@@ -60,6 +60,7 @@ jobs:
         if: env.SKIP != '1' && steps.seen.outputs.cache-hit != 'true'
         env:
           GS_SCRIPT_ID: ${{ secrets.GS_SCRIPT_ID }}
+          GS_DEPLOY_ID: ${{ secrets.GS_DEPLOY_ID }}
         run: |
           D="$RUNNER_TEMP/gs"; mkdir -p "$D"; cd "$D"
           printf '{"scriptId":"%s","rootDir":"."}' "$GS_SCRIPT_ID" > .clasp.json
@@ -71,7 +72,11 @@ jobs:
           N=$(grep -l "const REPO = 'PrayPeace/Character_Archive'" ./*.js ./*.gs 2>/dev/null | wc -l)
           if [ "$N" -gt 1 ]; then echo "::error::서고 코드가 든 파일이 $N개예요. 하나만 남겨 주세요(같은 함수가 겹치면 스크립트가 고장 나요)"; exit 1; fi
           echo "바꿀 파일: $T"
-          if [ -f "$T" ] && cmp -s "$SRC" "$T"; then echo "앱 스크립트에 이미 같은 코드가 올라가 있어요. 배포하지 않아요"; echo "same=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ -f "$T" ] && cmp -s "$SRC" "$T"; then
+            # 편집본이 같아도 웹 앱이 이 판을 가리키는지 따로 확인: 지난번에 올리기만 하고 배포가 실패했으면 다시 배포 (12-02 검수)
+            if clasp deployments 2>/dev/null | grep -F "$GS_DEPLOY_ID" | grep -qF "$HASH"; then
+              echo "앱 스크립트와 웹 앱 모두 이미 이 판이에요. 배포하지 않아요"; echo "same=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+            echo "::notice::편집본은 같지만 웹 앱은 아직 이 판($HASH)이 아니에요. 다시 배포해요"; exit 0; fi
           cp "$SRC" "$T"
           clasp push --force
       - name: 웹 앱 새 버전으로 배포
@@ -82,6 +87,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/gs"
           clasp deploy --deploymentId "$GS_DEPLOY_ID" --description "자동 배포 서고 ${HASH}"
+          clasp deployments | grep -F "$GS_DEPLOY_ID" | grep -qF "$HASH" || { echo "::error::배포 뒤에도 웹 앱이 이 판($HASH)을 가리키지 않아요"; exit 1; }
       - name: 웹 앱 대답 확인
         if: env.SKIP != '1' && steps.seen.outputs.cache-hit != 'true' && steps.push.outputs.same != '1'
         run: |
