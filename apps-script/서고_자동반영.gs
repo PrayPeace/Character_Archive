@@ -198,11 +198,18 @@ function tokens_(P) {
   return m;
 }
 function texp_(v) { return typeof v === 'number' ? v : (v && v.e) || 0; }
-function trole_(v) { return typeof v === 'number' ? 'admin' : (v && v.r) || 'friend'; }
-/* 큰 글은 스크립트 속성 한 칸(9KB)에 안 들어가서 나눠 담음 */
+function trole_(v) { return (v && typeof v === 'object' && v.r) || 'friend'; }   // 역할이 없는 옛 토큰(숫자)은 친구로만 (12-02: 관리자로 올라가던 구멍 막음)
+/* 큰 글은 스크립트 속성 한 칸(9KB)에 안 들어가서 나눠 담음.
+ * 한도는 글자 수가 아니라 UTF-8 바이트라서(한글 한 글자 = 3바이트) 바이트로 세서 자른다 (12-02, 예전엔 한글 8,000자 = 24KB로 넘쳤음) */
+function u8len_(s) { let n = 0; for (const ch of String(s)) { const c = ch.codePointAt(0); n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4; } return n; }
+function chunkBytes_(s, max) {
+  const out = []; let cur = '', n = 0;
+  for (const ch of String(s)) { const b = u8len_(ch); if (n + b > max && cur) { out.push(cur); cur = ''; n = 0; } cur += ch; n += b; }
+  out.push(cur); return out;
+}
 function putBig_(P, k, s) {
-  const n = Math.ceil(s.length / 8000) || 1, o = {};
-  for (let i = 0; i < n; i++) o[k + '_' + i] = s.slice(i * 8000, (i + 1) * 8000);
+  const parts = chunkBytes_(s, 8000), n = parts.length, o = {};
+  for (let i = 0; i < n; i++) o[k + '_' + i] = parts[i];
   o[k + '_N'] = String(n);
   const old = +(P.getProperty(k + '_N') || 0);
   P.setProperties(o);
@@ -307,7 +314,7 @@ function doPost(e) {
     if (q.op === 'pa_get') { let tr = []; try { tr = trpgSessions_('admin'); } catch (e) { Logger.log('trpg_ss: ' + e); } return json_({ ok: true, rv: getBig_(P, 'PA_RV', {}), priv: paPriv_(), trpg: tr }); }
     if (q.op === 'pa_set') {
       const rv = q.rv && typeof q.rv === 'object' ? q.rv : null, s = rv ? JSON.stringify(rv) : '';
-      if (!rv || s.length > 400000) return json_({ ok: false });
+      if (!rv || u8len_(s) > 400000) return json_({ ok: false, error: 'big' });   // 스크립트 속성 전체 한도(500KB) 안에서
       putBig_(P, 'PA_RV', s); return json_({ ok: true, n: Object.keys(rv).length });
     }
     if (q.op === 'fav') return json_({ ok: true, fav: JSON.parse(P.getProperty('FAV') || '[]') });
@@ -509,11 +516,26 @@ function trpgSessions_(role) {
       const id = String(r[0] || ''); if (!/^r[a-z0-9]{4,12}#\d{1,5}$/.test(id)) return;
       const g = byFile[id] || {}, d = String(r[5] || '').match(/\d{4}-\d{2}-\d{2}/);
       L.push({ key: id, room: String(r[2] || ''), sess: +r[3] || 0, title: String(r[4] || ''), date: d ? d[0] : '', one: String(r[6] || ''),
-        no: /^\d+$/.test(String(g.no)) ? +g.no : null, rule: String(g.rule || ''), pc: String(g.pc || '').replace(/\s*\(추정\)\s*/g, ''), kp: String(g.kp || ''), pl: String(g.pl || '') });
+        no: /^\d+$/.test(String(g.no)) ? +g.no : null, rule: String(g.rule || ''), pc: String(g.pc || '').replace(/\s*\(추정\)\s*/g, ''), kp: String(g.kp || ''), pl: String(g.pl || ''),
+        mine: /^(나|프레이피스|PrayPeace|PP)$/i.test(String(g.kp || '').trim()) ? 'KP' : 'PL' });   // 대장이 키퍼였는지 (방이 KP 칸에 '나'를 보냄)
     });
     const s = JSON.stringify(L); if (s.length < 90000) C.put('trpg_ss', s, 600);
   }
-  return role ? L : L.map(x => Object.assign({}, x, { kp: '', pl: '' }));
+  if (role) return L;
+  // 방문객: KP·PL을 비우고, 제목·방 이름·한 줄 요약에 섞인 친구 닉네임도 가린다 (AI 요약은 정적 데이터처럼 CI 검사를 거치지 않으므로)
+  const names = trpgNames_(L);
+  return L.map(x => Object.assign({}, x, { kp: '', pl: '', title: maskNames_(x.title, names), room: maskNames_(x.room, names), one: maskNames_(x.one, names) }));
+}
+// 방에서 받은 세션들의 KP·PL 칸에 나온 닉네임 전부 (대장 자신·'나'는 빼고, 한 글자는 너무 많이 가려서 뺌)
+function trpgNames_(L) {
+  const set = {};
+  L.forEach(x => [x.kp].concat(String(x.pl || '').split(/[,，]/)).forEach(n => { n = String(n || '').trim(); if (n.length >= 2 && !/^(나|프레이피스|PrayPeace|PP|KP|PL)$/i.test(n)) set[n] = 1; }));
+  return Object.keys(set).sort((a, b) => b.length - a.length);
+}
+function maskNames_(t, names) {
+  let s = String(t || '');
+  names.forEach(n => { if (s.indexOf(n) >= 0) s = s.split(n).join('○○'); });
+  return s;
 }
 function withTrpgMem_(o) {
   try { o.memories = Object.assign({}, trpgMems_(), o.memories || {}); } catch (e) { Logger.log('trpg_mem: ' + e); }
