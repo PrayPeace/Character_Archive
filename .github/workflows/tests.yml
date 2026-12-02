@@ -1,18 +1,9 @@
-# 서고 서버 시험: 서고_자동반영.gs를 가짜 Apps Script 위에서 돌려 로그인·권한·작업함 저장·공개 범위·TRPG 세션 받기를 확인
-name: 서고 서버 시험
-on:
-  pull_request:
-    paths: ['apps-script/**', 'tests/**', '.github/workflows/tests.yml']
-  push:
-    branches: [main]
-    paths: ['apps-script/**', 'tests/**']
-permissions: { contents: read }
+# 서고 서버 시험은 12-02부터 PrayPeace/PrayPeace.github.io 저장소(server/tests/gs.test.js)에서 돌아요.
+# 이 저장소의 "서고 스크립트 배포"도 배포 전에 그 시험을 한 번 더 돌려요.
+name: 서고 서버 시험 (옮김 안내)
+on: { workflow_dispatch: }
 jobs:
-  test:
+  note:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      - run: node tests/gs.test.js
+      - run: echo "서고 서버 코드와 시험은 PrayPeace/PrayPeace.github.io 의 server/ 에 있어요"
